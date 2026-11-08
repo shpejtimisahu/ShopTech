@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
@@ -41,6 +42,46 @@ def enrich_order(order: Order, db: Session) -> OrderOut:
     )
 
 
+FINAL_STATUSES = ("delivered", "cancelled")
+
+
+def _transition_status(db: Session, order_id: int, new_status: str) -> None:
+    """
+    Ndryshon statusin e porosisë në mënyrë atomike.
+
+    UPDATE-i ndodh vetëm nëse porosia NUK është në status përfundimtar.
+    Nëse dy kërkesa anulimi vijnë njëkohësisht, vetëm njëra e ndryshon rreshtin
+    (rowcount == 1), kështu stoku kthehet vetëm një herë.
+    """
+    try:
+        result = db.execute(
+            update(Order)
+            .where(Order.id == order_id, Order.status.notin_(FINAL_STATUSES))
+            .values(status=new_status)
+            .execution_options(synchronize_session=False)
+        )
+        if result.rowcount == 0:
+            raise HTTPException(status_code=400, detail="Order can no longer be updated")
+
+        if new_status == "cancelled":
+            order_items = db.query(OrderItem).filter(OrderItem.order_id == order_id).all()
+            for item in order_items:
+                db.execute(
+                    update(Product)
+                    .where(Product.id == item.product_id)
+                    .values(stock=Product.stock + item.quantity)
+                    .execution_options(synchronize_session=False)
+                )
+
+        db.commit()
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception:
+        db.rollback()
+        raise HTTPException(status_code=500, detail="Status update failed")
+
+
 # ✅ CHECKOUT (Cash on Delivery)
 @router.post("/checkout", response_model=OrderOut)
 def checkout(
@@ -56,7 +97,8 @@ def checkout(
     if not cart_items:
         raise HTTPException(status_code=400, detail="Cart is empty")
 
-    # Check stock for all items before creating order
+    # Kontroll paraprak (vetëm për mesazh të shpejtë te përdoruesi).
+    # Mbrojtja reale ndaj kërkesave të njëkohshme është UPDATE-i atomik më poshtë.
     for item in cart_items:
         product = db.query(Product).filter(Product.id == item.product_id).first()
         if not product:
@@ -67,51 +109,67 @@ def checkout(
                 detail=f"Not enough stock for '{product.name}'. Available: {product.stock}"
             )
 
-    # Create order (cash on delivery — no online payment)
-    order = Order(
-        user_id=current_user.id,
-        total_price=0,
-        full_name=payload.full_name,
-        phone=payload.phone,
-        address=payload.address,
-        city=payload.city,
-        postal_code=payload.postal_code,
-        payment_method="cash",
-    )
-    db.add(order)
-    db.commit()
-    db.refresh(order)
-
-    total_price = 0
-
-    for item in cart_items:
-        product = db.query(Product).filter(Product.id == item.product_id).first()
-        if not product:
-            continue
-
-        price = product.price * item.quantity
-        total_price += price
-
-        order_item = OrderItem(
-            order_id=order.id,
-            product_id=item.product_id,
-            quantity=item.quantity,
-            price=price
+    # Gjithçka më poshtë është NJË transaksion i vetëm: ose kryhet e tëra, ose asgjë.
+    try:
+        # Create order (cash on delivery — no online payment)
+        order = Order(
+            user_id=current_user.id,
+            total_price=0,
+            full_name=payload.full_name,
+            phone=payload.phone,
+            address=payload.address,
+            city=payload.city,
+            postal_code=payload.postal_code,
+            payment_method="cash",
         )
-        db.add(order_item)
+        db.add(order)
+        db.flush()  # dërgon INSERT-in dhe jep order.id, PA commit
 
-        # Reduce stock
-        product.stock -= item.quantity
+        total_price = 0
 
-    order.total_price = total_price
+        # Renditja sipas product_id shmang deadlock kur dy porosi kanë disa produkte të përbashkëta
+        for item in sorted(cart_items, key=lambda i: i.product_id):
+            product = db.query(Product).filter(Product.id == item.product_id).first()
 
-    # Clear cart
-    for item in cart_items:
-        db.delete(item)
+            # UPDATE atomik me kusht: InnoDB e kyç rreshtin, kërkesa e dytë pret
+            # dhe e rivlerëson kushtin mbi vlerën e re të stokut.
+            result = db.execute(
+                update(Product)
+                .where(Product.id == item.product_id, Product.stock >= item.quantity)
+                .values(stock=Product.stock - item.quantity)
+                .execution_options(synchronize_session=False)
+            )
+            if result.rowcount == 0:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Not enough stock for '{product.name}'"
+                )
 
-    db.commit()
+            price = product.price * item.quantity
+            total_price += price
+
+            db.add(OrderItem(
+                order_id=order.id,
+                product_id=item.product_id,
+                quantity=item.quantity,
+                price=price
+            ))
+
+        order.total_price = total_price
+
+        # Clear cart
+        for item in cart_items:
+            db.delete(item)
+
+        db.commit()  # commit-i i vetëm
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception:
+        db.rollback()
+        raise HTTPException(status_code=500, detail="Checkout failed")
+
     db.refresh(order)
-
     return enrich_order(order, db)
 
 
@@ -162,15 +220,7 @@ def cancel_order(
     if order.status == "delivered":
         raise HTTPException(status_code=400, detail="Cannot cancel a delivered order")
 
-    # Return stock back
-    order_items = db.query(OrderItem).filter(OrderItem.order_id == order.id).all()
-    for item in order_items:
-        product = db.query(Product).filter(Product.id == item.product_id).first()
-        if product:
-            product.stock += item.quantity
-
-    order.status = "cancelled"
-    db.commit()
+    _transition_status(db, order.id, "cancelled")
     db.refresh(order)
 
     return enrich_order(order, db)
@@ -229,16 +279,8 @@ def update_order_status(
     if order.status == "delivered":
         raise HTTPException(status_code=400, detail="Cannot update a delivered order")
 
-    # If cancelling, return stock (allowed from any non-final status)
-    if new_status == "cancelled":
-        order_items = db.query(OrderItem).filter(OrderItem.order_id == order.id).all()
-        for item in order_items:
-            product = db.query(Product).filter(Product.id == item.product_id).first()
-            if product:
-                product.stock += item.quantity
-
-    order.status = new_status
-    db.commit()
+    # Kalimi i statusit dhe (nëse anulohet) kthimi i stokut bëhen në mënyrë atomike
+    _transition_status(db, order.id, new_status)
     db.refresh(order)
 
     return enrich_order(order, db)
