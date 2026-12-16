@@ -34,7 +34,7 @@ export const PendingOrdersContext = createContext<{
 export const usePendingOrders = () => useContext(PendingOrdersContext);
 export const useCart = () => useContext(PendingOrdersContext);
 
-function Navbar({ isAdmin, onLogout }: { isAdmin: boolean; onLogout: () => void }) {
+function Navbar({ isAdmin }: { isAdmin: boolean; onLogout: () => void }) {
   const location = useLocation();
   const token = localStorage.getItem("token");
   const { pendingOrders, cartCount, orderNotifications, cancelledNotifications, myPendingOrders } = usePendingOrders();

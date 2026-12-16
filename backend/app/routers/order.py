@@ -10,7 +10,7 @@ from app.models.cart_item import CartItem
 from app.models.product import Product
 from app.models.user import User
 from app.schemas.order import OrderOut, OrderItemOut, CheckoutIn
-from app.utils.jwt import get_current_user
+from app.utils.jwt import get_current_user, get_current_admin
 
 router = APIRouter(prefix="/orders", tags=["Orders"])
 
@@ -42,21 +42,33 @@ def enrich_order(order: Order, db: Session) -> OrderOut:
     )
 
 
-FINAL_STATUSES = ("delivered", "cancelled")
+# Order lifecycle: pending -> confirmed -> shipped -> delivered, and cancelled before delivery.
+# Every status change has to be one of these moves; nothing can go backwards.
+ADMIN_TRANSITIONS = {
+    "pending": {"confirmed", "cancelled"},
+    "confirmed": {"shipped", "cancelled"},
+    "shipped": {"delivered", "cancelled"},
+}
+CUSTOMER_CANCELLABLE = {"pending"}  # once the shop confirms an order, only the shop can cancel it
+VALID_STATUSES = ["pending", "confirmed", "shipped", "delivered", "cancelled"]
 
 
-def _transition_status(db: Session, order_id: int, new_status: str) -> None:
+def _allowed_from(new_status: str, transitions: dict[str, set[str]]) -> list[str]:
+    return [current for current, targets in transitions.items() if new_status in targets]
+
+
+def _transition_status(db: Session, order_id: int, new_status: str, allowed_from: list[str]) -> None:
     """
     Ndryshon statusin e porosisë në mënyrë atomike.
 
-    UPDATE-i ndodh vetëm nëse porosia NUK është në status përfundimtar.
-    Nëse dy kërkesa anulimi vijnë njëkohësisht, vetëm njëra e ndryshon rreshtin
+    UPDATE-i ndodh vetëm nëse statusi aktual është njëri nga `allowed_from`.
+    Nëse dy kërkesa vijnë njëkohësisht, vetëm njëra e ndryshon rreshtin
     (rowcount == 1), kështu stoku kthehet vetëm një herë.
     """
     try:
         result = db.execute(
             update(Order)
-            .where(Order.id == order_id, Order.status.notin_(FINAL_STATUSES))
+            .where(Order.id == order_id, Order.status.in_(allowed_from))
             .values(status=new_status)
             .execution_options(synchronize_session=False)
         )
@@ -217,10 +229,13 @@ def cancel_order(
     if order.status == "cancelled":
         raise HTTPException(status_code=400, detail="Order is already cancelled")
 
-    if order.status == "delivered":
-        raise HTTPException(status_code=400, detail="Cannot cancel a delivered order")
+    if order.status not in CUSTOMER_CANCELLABLE:
+        raise HTTPException(
+            status_code=400,
+            detail="Only pending orders can be cancelled. Please contact the shop."
+        )
 
-    _transition_status(db, order.id, "cancelled")
+    _transition_status(db, order.id, "cancelled", allowed_from=list(CUSTOMER_CANCELLABLE))
     db.refresh(order)
 
     return enrich_order(order, db)
@@ -244,8 +259,7 @@ def confirm_received(
     if order.status != "shipped":
         raise HTTPException(status_code=400, detail="Only shipped orders can be confirmed as received")
 
-    order.status = "delivered"
-    db.commit()
+    _transition_status(db, order.id, "delivered", allowed_from=["shipped"])
     db.refresh(order)
 
     return enrich_order(order, db)
@@ -257,30 +271,23 @@ def update_order_status(
     order_id: int,
     new_status: str,
     db: Session = Depends(get_db),
-    current_admin: User = Depends(get_current_user)
+    current_admin: User = Depends(get_current_admin)
 ):
-    from app.utils.jwt import get_current_admin
-    if not current_admin.is_admin:
-        from fastapi import HTTPException as H
-        raise H(status_code=403, detail="Admin access required")
-
-    valid_statuses = ["pending", "confirmed", "shipped", "delivered", "cancelled"]
-    if new_status not in valid_statuses:
-        raise HTTPException(status_code=400, detail=f"Invalid status. Must be one of: {valid_statuses}")
+    if new_status not in VALID_STATUSES:
+        raise HTTPException(status_code=400, detail=f"Invalid status. Must be one of: {VALID_STATUSES}")
 
     order = db.query(Order).filter(Order.id == order_id).first()
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
 
-    # Status transition rules
-    if order.status == "cancelled":
-        raise HTTPException(status_code=400, detail="Cannot update a cancelled order")
-
-    if order.status == "delivered":
-        raise HTTPException(status_code=400, detail="Cannot update a delivered order")
+    if new_status not in ADMIN_TRANSITIONS.get(order.status, set()):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Cannot change status from '{order.status}' to '{new_status}'"
+        )
 
     # Kalimi i statusit dhe (nëse anulohet) kthimi i stokut bëhen në mënyrë atomike
-    _transition_status(db, order.id, new_status)
+    _transition_status(db, order.id, new_status, allowed_from=_allowed_from(new_status, ADMIN_TRANSITIONS))
     db.refresh(order)
 
     return enrich_order(order, db)
@@ -290,10 +297,8 @@ def update_order_status(
 @router.get("/admin/all", response_model=list[OrderOut])
 def get_all_orders(
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_admin: User = Depends(get_current_admin)
 ):
-    if not current_user.is_admin:
-        raise HTTPException(status_code=403, detail="Admin access required")
 
     orders = db.query(Order).order_by(Order.id.desc()).all()
     return [enrich_order(order, db) for order in orders]
@@ -303,10 +308,8 @@ def get_all_orders(
 @router.delete("/admin/clear-history")
 def clear_order_history(
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_admin: User = Depends(get_current_admin)
 ):
-    if not current_user.is_admin:
-        raise HTTPException(status_code=403, detail="Admin access required")
 
     # Delete all order items first
     db.query(OrderItem).delete()

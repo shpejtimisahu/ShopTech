@@ -6,6 +6,11 @@ class UserCreate(BaseModel):
     password: constr(min_length=6, max_length=72)
 
 
+class PasswordChange(BaseModel):
+    old_password: str
+    new_password: str  # length is checked in the endpoint so the frontend gets a readable message
+
+
 class UserLogin(BaseModel):
     username: str
     password: str

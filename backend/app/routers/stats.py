@@ -8,7 +8,7 @@ from app.models.order import Order
 from app.models.order_item import OrderItem
 from app.models.product import Product
 from app.models.user import User
-from app.utils.jwt import get_current_user
+from app.utils.jwt import get_current_admin
 
 router = APIRouter(prefix="/stats", tags=["Statistics"])
 
@@ -16,10 +16,8 @@ router = APIRouter(prefix="/stats", tags=["Statistics"])
 @router.get("/admin/overview")
 def get_admin_stats(
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_admin: User = Depends(get_current_admin)
 ):
-    if not current_user.is_admin:
-        raise HTTPException(status_code=403, detail="Admin access required")
 
     # Total counts
     total_products = db.query(Product).count()

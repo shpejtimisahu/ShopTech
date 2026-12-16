@@ -35,7 +35,7 @@ function Profile() {
     if (newPassword.length < 6)
       return setPwError("New password must be at least 6 characters");
 
-    api.put(`/users/me/change-password?old_password=${oldPassword}&new_password=${newPassword}`)
+    api.put("/users/me/change-password", { old_password: oldPassword, new_password: newPassword })
       .then(() => {
         setPwSuccess("Password changed successfully!");
         setOldPassword("");

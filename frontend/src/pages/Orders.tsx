@@ -1,3 +1,4 @@
+import { API_URL } from "../config";
 import { useEffect, useState } from "react";
 import { useCart } from "../App";
 import { useToast } from "../components/Toast";
@@ -5,7 +6,7 @@ import ConfirmModal from "../components/ConfirmModal";
 import { api } from "../api/api";
 import { useNavigate } from "react-router-dom";
 
-const BACKEND_URL = "http://127.0.0.1:8000";
+const BACKEND_URL = API_URL;
 type FilterType = "all" | "active" | "cancelled";
 
 function Orders() {

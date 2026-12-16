@@ -15,6 +15,19 @@ router = APIRouter(prefix="/products", tags=["Products"])
 UPLOAD_DIR = "uploads"
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 
+MAX_IMAGE_BYTES = 5 * 1024 * 1024  # 5 MB
+
+
+def _detect_image_extension(data: bytes) -> str | None:
+    """Return the file extension from the image's magic bytes, or None if it isn't JPEG/PNG/WebP."""
+    if data.startswith(b"\xff\xd8\xff"):
+        return "jpg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "webp"
+    return None
+
 
 # CREATE PRODUCT
 @router.post("/", response_model=ProductOut)
@@ -94,17 +107,20 @@ async def upload_image(
     if not product:
         raise HTTPException(status_code=404, detail="Product not found")
 
-    # Validate file type
-    if file.content_type not in ["image/jpeg", "image/png", "image/webp"]:
+    # The Content-Type header and file name come from the client and can be faked,
+    # so the real type is detected from the file's first bytes and the extension is chosen by us.
+    content = await file.read(MAX_IMAGE_BYTES + 1)
+    if len(content) > MAX_IMAGE_BYTES:
+        raise HTTPException(status_code=400, detail="Image must be 5 MB or smaller")
+
+    ext = _detect_image_extension(content)
+    if ext is None:
         raise HTTPException(status_code=400, detail="Only JPEG, PNG, and WebP images are allowed")
 
-    # Save file with unique name
-    ext = file.filename.split(".")[-1]
     filename = f"{uuid.uuid4()}.{ext}"
     filepath = os.path.join(UPLOAD_DIR, filename)
 
     with open(filepath, "wb") as f:
-        content = await file.read()
         f.write(content)
 
     # Save URL to product

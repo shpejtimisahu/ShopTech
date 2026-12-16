@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
@@ -76,7 +76,7 @@ def get_cart(current_user: User = Depends(get_current_user), db: Session = Depen
 @router.put("/update")
 def update_cart(
     product_id: int,
-    quantity: int,
+    quantity: int = Query(gt=0),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):

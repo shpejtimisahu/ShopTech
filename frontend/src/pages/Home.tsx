@@ -1,10 +1,11 @@
+import { API_URL } from "../config";
 import { useEffect, useState, useRef } from "react";
 import { api } from "../api/api";
 import { useCart } from "../App";
 import { useToast } from "../components/Toast";
 import { ProductGridSkeleton } from "../components/Loading";
 
-const BACKEND_URL = "http://127.0.0.1:8000";
+const BACKEND_URL = API_URL;
 const PER_PAGE_OPTIONS = [20, 30, 50];
 
 const CATEGORIES = ["All","Laptops & Computers","Phones & Tablets","Gaming","Accessories","Monitors","Audio","Cameras","Other"];

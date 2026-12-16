@@ -1,10 +1,11 @@
+import { API_URL } from "../config";
 import { useEffect, useState } from "react";
 import { usePendingOrders } from "../App";
 import { useToast } from "../components/Toast";
 import ConfirmModal from "../components/ConfirmModal";
 import { api } from "../api/api";
 
-const BACKEND_URL = "http://127.0.0.1:8000";
+const BACKEND_URL = API_URL;
 type Tab = "dashboard" | "products" | "orders" | "users";
 
 function Admin() {

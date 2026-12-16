@@ -2,8 +2,8 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 from app.db.session import get_db
 from app.models.user import User
-from app.schemas.user import UserCreate, UserOut
-from app.utils.hash import hash_password
+from app.schemas.user import UserCreate, UserOut, PasswordChange
+from app.utils.hash import hash_password, verify_password
 from app.utils.jwt import get_current_user, get_current_admin
 from app.core.config import settings
 
@@ -69,16 +69,15 @@ def remove_admin(user_id: int, db: Session = Depends(get_db), current_admin: Use
 
 @router.put("/me/change-password")
 def change_password(
-    old_password: str,
-    new_password: str,
+    payload: PasswordChange,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    from app.utils.hash import verify_password
-    if not verify_password(old_password, current_user.hashed_password):
+    # Passwords travel in the JSON body, never in the URL (URLs end up in server logs and browser history).
+    if not verify_password(payload.old_password, current_user.hashed_password):
         raise HTTPException(status_code=400, detail="Old password is incorrect")
-    if len(new_password) < 6:
-        raise HTTPException(status_code=400, detail="New password must be at least 6 characters")
-    current_user.hashed_password = hash_password(new_password)
+    if not 6 <= len(payload.new_password) <= 72:
+        raise HTTPException(status_code=400, detail="New password must be 6-72 characters")
+    current_user.hashed_password = hash_password(payload.new_password)
     db.commit()
     return {"message": "Password changed successfully"}
