@@ -6,10 +6,10 @@ A full-stack e-commerce web shop for tech products: customers browse and buy, ad
 **Frontend:** React · TypeScript · Vite · Tailwind CSS  
 **Tooling:** Docker Compose · pytest
 
-<!-- Add 3-4 screenshots here: home page, cart/checkout, order tracking, admin dashboard
-![Home](docs/screenshots/home.png)
-![Admin dashboard](docs/screenshots/admin.png)
--->
+![Product catalog](docs/screenshots/products.png)
+![Similar product recommendations](docs/screenshots/recommendation.png)
+![Order tracking](docs/screenshots/orders.png)
+![Admin dashboard](docs/screenshots/adminpanel.png)
 
 ## Features
 
